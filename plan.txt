@@ -1,0 +1,260 @@
+DDR3 HTOL测试系统 FPGA方案规划
+
+目标器件/工程
+1. DDR3型号：Micron MT41K512M16，单颗8Gb，x16位宽。
+2. FPGA板：每块FPGA挂载2颗DDR3芯片。
+3. DDR3控制器：Vivado MIG IP，建议每颗DDR3独立例化1个MIG控制器。
+4. 工程名：SCMI_F005_DDR3_512M16。
+5. 输出文件：最终生成.bin或.mcs，固化到Flash。
+6. 本方案只覆盖FPGA逻辑，不覆盖PCB、电源、socket等硬件设计。
+
+一、FPGA总体结构
+
+每块FPGA内部建议划分为以下模块：
+
+1. rs485_uart_if
+   - UART收发，波特率115200。
+   - 接RS485收发器方向控制信号。
+   - 输出字节流给协议解析模块，接收应答字节流并发送到上位机。
+
+2. protocol_parser
+   - 识别帧头EB 90。
+   - 按命令码解析固定长度命令帧。
+   - 提取flag、chip、cmd、addr、len、pattern、times/NOP、CKSM。
+   - CKSM当前协议说明为未使用，接收时可忽略或只保留字段。
+   - 判断本板是否需要响应：flag=0或flag=本板ID。
+   - 判断目标芯片：chip=0表示两颗芯片都执行，chip=1表示DDR3_0，chip=2表示DDR3_1。
+
+3. command_dispatcher
+   - 将解析后的命令分发给两个chip_test_core。
+   - 对单芯片命令只启动对应通道。
+   - 对chip=0的广播命令，同时启动两个通道，并汇总响应。
+   - 负责循环命令运行期间的停止/复位优先级处理。
+
+4. chip_test_core x2
+   - 每颗DDR3芯片一个测试核心。
+   - 连接各自MIG app接口。
+   - 支持写、回读对比、循环回读对比、循环写读。
+   - 维护本芯片状态：
+     - busy：当前是否执行命令。
+     - error_state：循环测试是否出现过错误，0正常，1异常。
+     - cycle_times：已完成循环次数，64bit。
+     - error_byte_num：最近一次回读对比发现的错误byte数，32bit。
+     - error_fifo：记录非循环回读对比的错误信息，格式为addr[31:0]+error_data[7:0]。
+
+5. response_builder
+   - 生成返回帧FC 90 ...
+   - 握手、写、查询类命令立即返回。
+   - 回读对比命令在测试完成后返回错误数量和错误明细。
+   - 循环读比对和循环写读命令按协议不主动返回，只更新状态和次数。
+
+6. reset_stop_ctrl
+   - 握手命令兼停止/复位功能。
+   - 收到有效握手命令后：
+     - 停止正在执行的循环测试。
+     - 清空error_fifo。
+     - 清零error_state。
+     - 清零cycle_times。
+     - 清除busy/命令状态机。
+   - 注意不要复位MIG本身到不可用状态，优先做测试逻辑软复位。
+
+二、上位机通信协议实现
+
+通用字段
+1. 命令帧头：EB 90。
+2. 返回帧头：FC 90。
+3. flag：1byte，板号选择。
+   - 0：所有板子。
+   - 1..N：指定板子。
+4. chip：1byte，芯片选择。
+   - 0：本板所有芯片。
+   - 1：1号DDR3芯片。
+   - 2：2号DDR3芯片。
+5. CKSM：1byte，当前未使用，上位机传0x00，FPGA可忽略。
+6. 多字节字段按协议字段名顺序接收，例如addr3 addr2 addr1 addr0，即大端格式解析为32bit。
+
+命令0xFF：握手/循环停止
+命令帧：
+EB 90 flag chip FF CKSM
+
+正常应答：
+FC 90 flag chip FF
+
+FPGA行为：
+1. 用于测试串口通信。
+2. 用于停止正在执行的循环读或循环写读。
+3. 停止后清空fifo、chip status、cycle times等测试状态。
+4. 如果flag不匹配本板ID，不响应也不执行。
+5. 如果chip=0，两个chip_test_core都执行停止/清状态。
+
+命令0x02：写
+命令帧：
+EB 90 flag chip 02 addr3 addr2 addr1 addr0 len3 len2 len1 len0 pattern3 pattern2 pattern1 pattern0 NOP3 NOP2 NOP1 NOP0 CKSM
+
+返回帧：
+FC 90 flag chip 02
+
+FPGA行为：
+1. 从addr开始连续写len个地址。
+2. pattern为32bit，按顺序循环写入DDR3。
+3. 如果MIG app数据位宽不是32bit，需要在测试核心内完成pattern到app_wdf_data的扩展。
+4. 写完成后返回应答。
+
+命令0x03：回读对比
+命令帧：
+EB 90 flag chip 03 addr3 addr2 addr1 addr0 len3 len2 len1 len0 pattern3 pattern2 pattern1 pattern0 NOP3 NOP2 NOP1 NOP0 CKSM
+
+返回帧：
+FC 90 flag chip 03 error_byte_num3 error_byte_num2 error_byte_num1 error_byte_num0 Dx Dx ...
+
+Dx格式：
+addr3 addr2 addr1 addr0 error_data
+
+FPGA行为：
+1. 从addr开始连续读取len个地址。
+2. 读出数据与pattern循环对比。
+3. 只返回错误位置和错误数据，正确数据不返回。
+4. error_byte_num统计错误byte总数。
+5. 错误明细通过error_fifo缓存，返回时逐个打包为5byte。
+6. 需要限定error_fifo深度。如果错误数量超过FIFO容量，error_byte_num继续统计，错误明细只保存前N条，并建议预留overflow标志供调试使用。
+
+命令0x05：循环回读对比
+命令帧：
+EB 90 flag chip 05 addr3 addr2 addr1 addr0 len3 len2 len1 len0 pattern3 pattern2 pattern1 pattern0 times3 times2 times1 times0 CKSM
+
+返回帧：
+不主动返回。
+
+FPGA行为：
+1. 循环执行回读对比。
+2. 每完成一次addr到addr+len-1的完整读取和比对，cycle_times加1。
+3. 如果检测到错误，设置对应芯片error_state=1。
+4. 循环测试中的错误数据不通过串口主动返回。
+5. 后续通过0x07查询状态，通过0x06查询循环次数。
+6. 收到0xFF握手/停止命令后停止循环并清状态。
+
+命令0x08：循环写读
+命令帧：
+EB 90 flag chip 08 addr3 addr2 addr1 addr0 len3 len2 len1 len0 pattern3 pattern2 pattern1 pattern0 times3 times2 times1 times0 CKSM
+
+返回帧：
+不主动返回。
+
+FPGA行为：
+1. 写1次再读1次，算循环1次。
+2. 第1次写pattern并按pattern回读对比。
+3. 第2次写~pattern并按~pattern回读对比。
+4. 第3次再次写pattern，后续交替执行。
+5. 每完成一次完整写入和完整回读比对，cycle_times加1。
+6. 出现错误时设置error_state=1，不主动返回错误明细。
+7. 收到0xFF握手/停止命令后停止循环并清状态。
+
+命令0x06：查询循环次数
+命令帧：
+EB 90 flag chip 06 CKSM
+
+返回帧：
+FC 90 flag chip 06 times7 times6 times5 times4 times3 times2 times1 times0
+
+FPGA行为：
+1. times为64bit，表示已完成循环次数。
+2. 如果chip=1或2，返回对应芯片cycle_times。
+3. 如果chip=0，建议返回两颗芯片中较小的cycle_times，表示整板双芯片共同完成的最小循环进度；也可按上位机要求扩展为分别查询chip=1和chip=2。
+
+命令0x07：查询各芯片状态
+命令帧：
+EB 90 flag chip 07 CKSM
+
+返回帧：
+FC 90 flag chip 07 state
+
+FPGA行为：
+1. state=0表示正常。
+2. state=1表示异常。
+3. 如果chip=1或2，返回对应芯片error_state。
+4. 如果chip=0，建议返回两个芯片error_state的或结果，即任一芯片异常则返回1；也可要求上位机分别查询chip=1和chip=2获得精确状态。
+
+三、MIG接口和地址处理
+
+1. 每颗DDR3独立一个MIG，两个MIG互不抢占，便于并行测试。
+2. chip_test_core对MIG app接口只发顺序读写，地址由addr递增。
+3. 协议中的addr和len建议定义为测试地址单位，而不是字节地址。需要在工程中固定换算关系：
+   - 如果MIG app_addr按burst/用户数据宽度寻址，则app_addr = addr << ADDR_SHIFT。
+   - 如果上位机按byte地址下发，则app_addr需要按MIG地址规则转换。
+4. pattern为32bit，而MIG用户数据位宽通常大于32bit，写入时应重复填充：
+   - 例如app_wdf_data为128bit，则写入{pattern, pattern, pattern, pattern}。
+5. 回读比对时按byte比较，定位错误byte，并返回错误byte所在协议地址和错误数据。
+
+四、状态机建议
+
+protocol_parser状态机：
+IDLE -> HEAD_EB -> HEAD_90 -> FIXED_FIELDS -> PAYLOAD -> CHECK -> DISPATCH
+
+chip_test_core主状态机：
+IDLE
+-> INIT_WAIT，等待MIG init_calib_complete
+-> WRITE_CMD，发写地址命令
+-> WRITE_DATA，发写数据
+-> READ_CMD，发读地址命令
+-> READ_WAIT，等待app_rd_data_valid
+-> COMPARE，按byte比对并记录错误
+-> LOOP_UPDATE，更新cycle_times/error_state
+-> DONE
+
+循环命令在DONE后根据cycle_times和times决定：
+1. times=0：建议表示无限循环，直到收到0xFF停止。
+2. times>0：达到times后停止并保持最终状态。
+
+五、双芯片命令响应策略
+
+1. chip=1/2：
+   - 只操作指定芯片。
+   - 返回帧chip字段保持原值。
+
+2. chip=0，写命令：
+   - 两颗芯片都写。
+   - 两颗都完成后返回FC 90 flag 00 02。
+
+3. chip=0，回读对比命令：
+   - 两颗芯片都执行回读对比。
+   - 推荐返回两帧，分别使用chip=1和chip=2，避免错误明细混在一起无法区分芯片。
+   - 如果上位机必须只接收一帧，则返回FC 90 flag 00 03，并在Dx前扩展chip字段，但这会偏离当前Excel协议，需要先确认。
+
+4. chip=0，查询次数/状态：
+   - 按第二节建议做聚合返回。
+   - 更精确的方式是上位机分别查询chip=1和chip=2。
+
+六、关键待确认点
+
+1. 本板ID来源：
+   - DIP拨码、Flash配置、固定参数，或通过上位机配置。
+   - 由于flag用于RS485总线寻址，FPGA必须有唯一board_id。
+
+2. addr单位：
+   - 是byte地址、16bit DDR3数据地址、32bit pattern地址，还是MIG app地址。
+   - 该点必须和上位机统一，否则错误地址回传会不一致。
+
+3. chip=0回读对比返回格式：
+   - 建议两颗芯片分别返回两帧。
+   - 当前Excel没有明确chip=0且有错误明细时如何区分两颗芯片。
+
+4. error_fifo深度：
+   - 如果全片大量错误，完整返回所有错误会非常慢。
+   - 建议限制明细条数，error_byte_num仍统计真实错误数量。
+
+5. times=0语义：
+   - 建议定义为无限循环。
+   - 如果上位机要求0表示不执行，需要调整循环状态机。
+
+七、建议开发顺序
+
+1. 建立Vivado工程和两路MIG example design，先完成单颗DDR3基础读写验证。
+2. 封装mig_app_rw_if，统一写、读、读数据有效握手。
+3. 实现单颗chip_test_core，先支持0x02写和0x03回读对比。
+4. 实现UART收发和protocol_parser，跑通0xFF握手。
+5. 接入command_dispatcher，实现chip=1/2单芯片操作。
+6. 扩展chip=0双芯片并行操作。
+7. 增加0x05循环回读对比、0x08循环写读。
+8. 增加0x06查询循环次数、0x07查询状态。
+9. 做长时间压力测试，验证停止命令能立即打断循环并清状态。
+10. 生成bit/bin/mcs，固化Flash并做上电自启动验证。
