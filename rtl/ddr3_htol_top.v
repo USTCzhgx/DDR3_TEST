@@ -15,10 +15,10 @@ module ddr3_htol_top #(
     parameter [7:0]  BOARD_ID        = 8'h01,
     parameter integer UART_BAUD      = 115200,
     parameter integer CTRL_CLK_HZ    = 100_000_000,
-    parameter integer MIG_ADDR_WIDTH = 28,
-    parameter integer MIG_DATA_WIDTH = 128,
+    parameter integer MIG_ADDR_WIDTH = 30,
+    parameter integer MIG_DATA_WIDTH = 64,
     parameter integer MIG_MASK_WIDTH = MIG_DATA_WIDTH / 8,
-    parameter integer DDR3_ADDR_WIDTH = 15,
+    parameter integer DDR3_ADDR_WIDTH = 16,
     parameter integer DDR3_BA_WIDTH   = 3,
     parameter integer DDR3_DQ_WIDTH   = 16,
     parameter integer DDR3_DQS_WIDTH  = 2,
@@ -26,6 +26,8 @@ module ddr3_htol_top #(
 ) (
     input  wire                         sys_clk_p,
     input  wire                         sys_clk_n,
+    input  wire                         clk_ref_p,
+    input  wire                         clk_ref_n,
     input  wire                         sys_rst_n,
 
     input  wire                         rs485_rx,
@@ -236,7 +238,9 @@ module ddr3_htol_top #(
         .init_calib_complete            (mig0_init_calib_complete),
         .sys_clk_p                      (sys_clk_p),
         .sys_clk_n                      (sys_clk_n),
-        .sys_rst                        (sys_rst_n)
+        .clk_ref_p                      (clk_ref_p),
+        .clk_ref_n                      (clk_ref_n),
+        .sys_rst                        (~sys_rst_n)
     );
 
     // ---------------------------------------------------------------------
@@ -283,7 +287,9 @@ module ddr3_htol_top #(
         .init_calib_complete            (mig1_init_calib_complete),
         .sys_clk_p                      (sys_clk_p),
         .sys_clk_n                      (sys_clk_n),
-        .sys_rst                        (sys_rst_n)
+        .clk_ref_p                      (clk_ref_p),
+        .clk_ref_n                      (clk_ref_n),
+        .sys_rst                        (~sys_rst_n)
     );
 
     // ---------------------------------------------------------------------
