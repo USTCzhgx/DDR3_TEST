@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="980" viewBox="0 0 1600 980">
+  <defs>
+    <style>
+      .bg { fill: #f6f8fb; }
+      .title { font: 700 34px "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; fill: #172033; }
+      .subtitle { font: 400 17px "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; fill: #596273; }
+      .label { font: 700 20px "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; fill: #172033; }
+      .small { font: 400 15px "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; fill: #3d4657; }
+      .tiny { font: 400 13px "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif; fill: #596273; }
+      .chip { fill: #ffffff; stroke: #ccd5e3; stroke-width: 2; rx: 8; }
+      .core { fill: #edf7f6; stroke: #4aa39a; stroke-width: 2; rx: 8; }
+      .io { fill: #fff4e6; stroke: #df8e2f; stroke-width: 2; rx: 8; }
+      .ctrl { fill: #eef3ff; stroke: #587ac7; stroke-width: 2; rx: 8; }
+      .mem { fill: #f7edff; stroke: #9364c8; stroke-width: 2; rx: 8; }
+      .status { fill: #f1f5f9; stroke: #9aa8ba; stroke-width: 2; rx: 8; }
+      .bus { stroke: #334155; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+      .bus2 { stroke: #587ac7; stroke-width: 3; fill: none; marker-end: url(#arrowBlue); }
+      .return { stroke: #0f766e; stroke-width: 3; fill: none; marker-end: url(#arrowGreen); }
+      .ddr { stroke: #7e4fb5; stroke-width: 3; fill: none; marker-end: url(#arrowPurple); }
+      .dash { stroke-dasharray: 8 7; }
+      .note { fill: #ffffff; stroke: #d7dee9; stroke-width: 1.5; rx: 8; }
+    </style>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#334155"/>
+    </marker>
+    <marker id="arrowBlue" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#587ac7"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrowPurple" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M2,2 L10,6 L2,10 Z" fill="#7e4fb5"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1600" height="980"/>
+  <text class="title" x="70" y="70">DDR3 HTOL 测试系统 RTL 架构</text>
+  <text class="subtitle" x="72" y="104">基于 rtl/ddr3_htol_top.v 的顶层集成关系：上位机命令经 RS485/UART 进入，分发到两路 DDR3 测试通道，响应帧再经 UART 返回。</text>
+
+  <rect class="io" x="70" y="180" width="160" height="100"/>
+  <text class="label" x="150" y="220" text-anchor="middle">上位机</text>
+  <text class="small" x="150" y="249" text-anchor="middle">RS485 总线</text>
+
+  <rect class="chip" x="285" y="150" width="1130" height="700"/>
+  <text class="label" x="315" y="190">ddr3_htol_top</text>
+  <text class="tiny" x="315" y="216">BOARD_ID / UART_BAUD / MIG_DATA_WIDTH / ERROR_FIFO_DEPTH 参数化</text>
+
+  <rect class="io" x="340" y="255" width="210" height="120"/>
+  <text class="label" x="445" y="292" text-anchor="middle">uart_top</text>
+  <text class="small" x="445" y="323" text-anchor="middle">uart_rx / uart_tx</text>
+  <text class="tiny" x="445" y="348" text-anchor="middle">rx_byte / tx_byte</text>
+
+  <rect class="ctrl" x="620" y="250" width="235" height="130"/>
+  <text class="label" x="737" y="286" text-anchor="middle">protocol_parser</text>
+  <text class="small" x="737" y="318" text-anchor="middle">解析 EB 90 帧头</text>
+  <text class="tiny" x="737" y="344" text-anchor="middle">flag / chip / cmd / addr / len</text>
+
+  <rect class="ctrl" x="930" y="245" width="275" height="145"/>
+  <text class="label" x="1067" y="282" text-anchor="middle">command_dispatcher</text>
+  <text class="small" x="1067" y="314" text-anchor="middle">命令仲裁与芯片选择</text>
+  <text class="tiny" x="1067" y="340" text-anchor="middle">chip=0 广播，1/2 单独选择</text>
+  <text class="tiny" x="1067" y="363" text-anchor="middle">生成响应请求 rsp_req</text>
+
+  <rect class="core" x="770" y="470" width="250" height="155"/>
+  <text class="label" x="895" y="508" text-anchor="middle">chip_test_core_0</text>
+  <text class="small" x="895" y="540" text-anchor="middle">写入 / 读比较 / 循环测试</text>
+  <text class="tiny" x="895" y="567" text-anchor="middle">error FIFO: {addr, bad_byte}</text>
+  <text class="tiny" x="895" y="590" text-anchor="middle">输出 busy / done / error</text>
+
+  <rect class="core" x="770" y="675" width="250" height="155"/>
+  <text class="label" x="895" y="713" text-anchor="middle">chip_test_core_1</text>
+  <text class="small" x="895" y="745" text-anchor="middle">与通道 0 对称</text>
+  <text class="tiny" x="895" y="772" text-anchor="middle">独立 MIG App 接口</text>
+  <text class="tiny" x="895" y="795" text-anchor="middle">错误明细供响应读取</text>
+
+  <rect class="mem" x="1110" y="455" width="220" height="135"/>
+  <text class="label" x="1220" y="494" text-anchor="middle">mig_7series_0</text>
+  <text class="small" x="1220" y="526" text-anchor="middle">MIG App Interface</text>
+  <text class="tiny" x="1220" y="552" text-anchor="middle">app_addr/cmd/wdf/rd_data</text>
+
+  <rect class="mem" x="1110" y="675" width="220" height="135"/>
+  <text class="label" x="1220" y="714" text-anchor="middle">mig_7series_1</text>
+  <text class="small" x="1220" y="746" text-anchor="middle">MIG App Interface</text>
+  <text class="tiny" x="1220" y="772" text-anchor="middle">app_rdy / app_wdf_rdy</text>
+
+  <rect class="mem" x="1385" y="470" width="145" height="105"/>
+  <text class="label" x="1457" y="512" text-anchor="middle">DDR3_0</text>
+  <text class="tiny" x="1457" y="542" text-anchor="middle">addr/ba/dq/dqs</text>
+
+  <rect class="mem" x="1385" y="690" width="145" height="105"/>
+  <text class="label" x="1457" y="732" text-anchor="middle">DDR3_1</text>
+  <text class="tiny" x="1457" y="762" text-anchor="middle">addr/ba/dq/dqs</text>
+
+  <rect class="ctrl" x="455" y="535" width="245" height="145"/>
+  <text class="label" x="577" y="573" text-anchor="middle">response_builder</text>
+  <text class="small" x="577" y="606" text-anchor="middle">组 FC 90 响应帧</text>
+  <text class="tiny" x="577" y="632" text-anchor="middle">状态 / 周期数 / 错误计数</text>
+  <text class="tiny" x="577" y="655" text-anchor="middle">可读取 error_detail FIFO</text>
+
+  <rect class="status" x="335" y="740" width="300" height="80"/>
+  <text class="label" x="485" y="775" text-anchor="middle">板级状态输出</text>
+  <text class="small" x="485" y="805" text-anchor="middle">led_init_done / led_busy / led_error</text>
+
+  <rect class="note" x="1060" y="165" width="315" height="55"/>
+  <text class="tiny" x="1080" y="188">ctrl_clk = mig0_ui_clk</text>
+  <text class="tiny" x="1080" y="209">ctrl_rst = mig0_ui_clk_sync_rst | ~sys_rst_n</text>
+
+  <path class="bus" d="M230 230 H340"/>
+  <text class="tiny" x="278" y="217" text-anchor="middle">rs485_rx</text>
+
+  <path class="bus2" d="M550 305 H620"/>
+  <text class="tiny" x="585" y="292" text-anchor="middle">rx_byte</text>
+
+  <path class="bus2" d="M855 315 H930"/>
+  <text class="tiny" x="892" y="302" text-anchor="middle">cmd_valid</text>
+
+  <path class="bus2" d="M1068 390 V470"/>
+  <path class="bus2" d="M1038 390 V752 H1020"/>
+  <text class="tiny" x="1088" y="431">start / clear / cmd</text>
+  <text class="tiny" x="1047" y="735">通道 1 控制</text>
+
+  <path class="ddr" d="M1020 522 H1110"/>
+  <path class="ddr" d="M1330 522 H1385"/>
+  <text class="tiny" x="1065" y="508" text-anchor="middle">MIG app0</text>
+  <text class="tiny" x="1357" y="508" text-anchor="middle">DDR3 PHY</text>
+
+  <path class="ddr" d="M1020 742 H1110"/>
+  <path class="ddr" d="M1330 742 H1385"/>
+  <text class="tiny" x="1065" y="728" text-anchor="middle">MIG app1</text>
+  <text class="tiny" x="1357" y="728" text-anchor="middle">DDR3 PHY</text>
+
+  <path class="return" d="M770 575 H700"/>
+  <path class="return" d="M770 760 H735 V625 H700"/>
+  <text class="tiny" x="735" y="560" text-anchor="middle">error_detail</text>
+  <text class="tiny" x="737" y="744">通道 1 明细</text>
+
+  <path class="return" d="M930 350 C820 430, 725 470, 650 535"/>
+  <text class="tiny" x="772" y="448" text-anchor="middle">rsp_req</text>
+
+  <path class="return" d="M455 585 C390 560, 355 445, 410 375"/>
+  <path class="return" d="M455 620 C330 600, 295 335, 340 315"/>
+  <text class="tiny" x="363" y="555">tx_byte</text>
+
+  <path class="bus" d="M340 260 C280 255, 260 230, 230 230"/>
+  <text class="tiny" x="292" y="258" text-anchor="middle">rs485_tx</text>
+
+  <path class="return dash" d="M1020 565 C1048 640, 1048 725, 1020 790"/>
+  <text class="tiny" x="1055" y="678">done / busy / error</text>
+
+  <path class="return dash" d="M895 625 V740"/>
+  <text class="tiny" x="910" y="684">对称测试核心</text>
+
+  <path class="bus2 dash" d="M1220 455 V220 H1060"/>
+  <path class="bus2 dash" d="M1220 675 V610"/>
+  <text class="tiny" x="1242" y="436">init_calib_complete</text>
+
+  <path class="return dash" d="M770 595 C705 690, 620 720, 560 740"/>
+  <path class="return dash" d="M770 790 C710 825, 640 830, 575 820"/>
+
+  <rect class="note" x="70" y="880" width="1460" height="50"/>
+  <text class="small" x="95" y="912">命令语义：0x02 写入并应答，0x03 读比较并返回错误明细，0x05 循环读比较，0x08 写读反相循环，0x06 查询周期数，0x07 查询错误状态，0xFF 清除状态。</text>
+</svg>

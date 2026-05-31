@@ -4,17 +4,15 @@ module ddr3_htol_ctrl_top #(
     parameter [7:0]  BOARD_ID         = 8'h01,
     parameter integer UART_BAUD       = 115200,
     parameter integer CTRL_CLK_HZ     = 100_000_000,
-    parameter integer MIG_ADDR_WIDTH  = 28,
-    parameter integer MIG_DATA_WIDTH  = 128,
+    parameter integer MIG_ADDR_WIDTH  = 29,
+    parameter integer MIG_DATA_WIDTH  = 640,
     parameter integer MIG_MASK_WIDTH  = MIG_DATA_WIDTH / 8,
     parameter integer ERROR_FIFO_DEPTH = 256
 ) (
     input  wire clk,
     input  wire rst,
-    input  wire rs485_rx,
-    output wire rs485_tx,
-    output wire rs485_de,
-    output wire rs485_re_n,
+    input  wire uart_rx,
+    output wire uart_tx,
     output wire led_init_done,
     output wire led_busy,
     output wire led_error
@@ -129,8 +127,6 @@ module ddr3_htol_ctrl_top #(
 
     assign uart_tx_en   = tx_byte_valid & tx_byte_ready;
     assign tx_byte_ready = ~uart_tx_busy;
-    assign rs485_de     = uart_tx_busy | uart_tx_en;
-    assign rs485_re_n   = uart_tx_busy | uart_tx_en;
 
     assign rsp_error_detail_valid = (rsp_chip == 8'h02) ? chip1_error_detail_valid :
                                                          chip0_error_detail_valid;
@@ -193,12 +189,12 @@ module ddr3_htol_ctrl_top #(
     ) u_uart_top (
         .clk(ctrl_clk),
         .rst_n(~ctrl_rst),
-        .uart_rxd(rs485_rx),
+        .uart_rxd(uart_rx),
         .uart_rx_done(rx_byte_valid),
         .uart_rx_data(rx_byte),
         .uart_tx_en(uart_tx_en),
         .uart_tx_data(tx_byte),
-        .uart_txd(rs485_tx),
+        .uart_txd(uart_tx),
         .uart_tx_busy(uart_tx_busy)
     );
 

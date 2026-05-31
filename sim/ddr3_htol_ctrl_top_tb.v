@@ -3,10 +3,8 @@
 module ddr3_htol_ctrl_top_tb;
     reg clk = 1'b0;
     reg rst = 1'b1;
-    reg rs485_rx = 1'b1;
-    wire rs485_tx;
-    wire rs485_de;
-    wire rs485_re_n;
+    reg uart_rx = 1'b1;
+    wire uart_tx;
     wire led_init_done;
     wire led_busy;
     wire led_error;
@@ -23,10 +21,8 @@ module ddr3_htol_ctrl_top_tb;
     ) dut (
         .clk(clk),
         .rst(rst),
-        .rs485_rx(rs485_rx),
-        .rs485_tx(rs485_tx),
-        .rs485_de(rs485_de),
-        .rs485_re_n(rs485_re_n),
+        .uart_rx(uart_rx),
+        .uart_tx(uart_tx),
         .led_init_done(led_init_done),
         .led_busy(led_busy),
         .led_error(led_error)
@@ -38,13 +34,13 @@ module ddr3_htol_ctrl_top_tb;
         input [7:0] data;
         integer i;
         begin
-            rs485_rx <= 1'b0;
+            uart_rx <= 1'b0;
             repeat (BIT_CYCLES) @(posedge clk);
             for (i = 0; i < 8; i = i + 1) begin
-                rs485_rx <= data[i];
+                uart_rx <= data[i];
                 repeat (BIT_CYCLES) @(posedge clk);
             end
-            rs485_rx <= 1'b1;
+            uart_rx <= 1'b1;
             repeat (BIT_CYCLES) @(posedge clk);
         end
     endtask

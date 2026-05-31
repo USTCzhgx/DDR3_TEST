@@ -2,38 +2,35 @@
 
 // Top-level integration for the DDR3 HTOL FPGA logic.
 //
-// Notes:
-// 1. Replace mig_7series_0/mig_7series_1 with the real Vivado MIG module
-//    names generated in this project.
-// 2. This top assumes both MIG application interfaces are synchronous to the
-//    same control clock. If the two MIG ui_clk domains are independent, add CDC
-//    between command_dispatcher/response_builder and the second chip_test_core.
-// 3. Lower-level modules are intentionally instantiated as project modules so
-//    their interfaces are fixed by this top.
+// The new board has two generated DDR3 IP blocks. Each IP controls five DDR3
+// devices in parallel and exposes one 640-bit native application interface.
+// The existing communication protocol is kept unchanged:
+//   chip=0 broadcasts to both IP groups
+//   chip=1 selects c0/ddr3_0
+//   chip=2 selects c1/ddr3_1
 
 module ddr3_htol_top #(
     parameter [7:0]  BOARD_ID        = 8'h01,
     parameter integer UART_BAUD      = 115200,
     parameter integer CTRL_CLK_HZ    = 100_000_000,
-    parameter integer MIG_ADDR_WIDTH = 30,
-    parameter integer MIG_DATA_WIDTH = 64,
+    parameter integer MIG_ADDR_WIDTH = 29,
+    parameter integer MIG_DATA_WIDTH = 640,
     parameter integer MIG_MASK_WIDTH = MIG_DATA_WIDTH / 8,
     parameter integer DDR3_ADDR_WIDTH = 16,
     parameter integer DDR3_BA_WIDTH   = 3,
-    parameter integer DDR3_DQ_WIDTH   = 16,
-    parameter integer DDR3_DQS_WIDTH  = 2,
+    parameter integer DDR3_DQ_WIDTH   = 80,
+    parameter integer DDR3_DQS_WIDTH  = 10,
     parameter integer ERROR_FIFO_DEPTH = 256
 ) (
-    input  wire                         sys_clk_p,
-    input  wire                         sys_clk_n,
-    input  wire                         clk_ref_p,
-    input  wire                         clk_ref_n,
-    input  wire                         sys_rst_n,
+    input  wire                         sys_rst,
 
-    input  wire                         rs485_rx,
-    output wire                         rs485_tx,
-    output wire                         rs485_de,
-    output wire                         rs485_re_n,
+    input  wire                         c0_sys_clk_p,
+    input  wire                         c0_sys_clk_n,
+    input  wire                         c1_sys_clk_p,
+    input  wire                         c1_sys_clk_n,
+
+    input  wire                         uart_rx,
+    output wire                         uart_tx,
 
     output wire [DDR3_ADDR_WIDTH-1:0]   ddr3_0_addr,
     output wire [DDR3_BA_WIDTH-1:0]     ddr3_0_ba,
@@ -50,6 +47,7 @@ module ddr3_htol_top #(
     inout  wire [DDR3_DQS_WIDTH-1:0]    ddr3_0_dqs_p,
     inout  wire [DDR3_DQS_WIDTH-1:0]    ddr3_0_dqs_n,
     output wire [0:0]                   ddr3_0_odt,
+    output wire                         ddr3_0_init_calib_complete,
 
     output wire [DDR3_ADDR_WIDTH-1:0]   ddr3_1_addr,
     output wire [DDR3_BA_WIDTH-1:0]     ddr3_1_ba,
@@ -66,10 +64,7 @@ module ddr3_htol_top #(
     inout  wire [DDR3_DQS_WIDTH-1:0]    ddr3_1_dqs_p,
     inout  wire [DDR3_DQS_WIDTH-1:0]    ddr3_1_dqs_n,
     output wire [0:0]                   ddr3_1_odt,
-
-    output wire                         led_init_done,
-    output wire                         led_busy,
-    output wire                         led_error
+    output wire                         ddr3_1_init_calib_complete
 );
 
     wire ctrl_clk;
@@ -78,9 +73,13 @@ module ddr3_htol_top #(
     wire mig0_ui_clk;
     wire mig0_ui_clk_sync_rst;
     wire mig0_init_calib_complete;
+    wire mig0_dbg_clk;
+    wire [511:0] mig0_dbg_bus;
     wire mig1_ui_clk;
     wire mig1_ui_clk_sync_rst;
     wire mig1_init_calib_complete;
+    wire mig1_dbg_clk;
+    wire [511:0] mig1_dbg_bus;
 
     wire [MIG_ADDR_WIDTH-1:0] mig0_app_addr;
     wire [2:0]                mig0_app_cmd;
@@ -171,21 +170,19 @@ module ddr3_htol_top #(
     wire                      chip1_error_detail_valid;
     wire [39:0]               chip1_error_detail;
     wire                      chip1_error_detail_ready;
+    wire                      mig_ready;
 
     assign ctrl_clk = mig0_ui_clk;
-    assign ctrl_rst = mig0_ui_clk_sync_rst | ~sys_rst_n;
+    assign ctrl_rst = mig0_ui_clk_sync_rst | sys_rst;
 
-    assign led_init_done = mig0_init_calib_complete & mig1_init_calib_complete;
-    assign led_busy = chip0_busy | chip1_busy;
-    assign led_error = chip0_error_state | chip1_error_state;
+    assign mig_ready = mig0_init_calib_complete & mig1_init_calib_complete;
+    assign ddr3_0_init_calib_complete = mig0_init_calib_complete;
+    assign ddr3_1_init_calib_complete = mig1_init_calib_complete;
 
     // Bridge the internal byte-stream handshake to the existing UART block.
-    // uart_tx_en is a one-cycle launch pulse; RS485 switches to transmit while
-    // that byte is being accepted or while the UART is still busy sending it.
+    // uart_tx_en is a one-cycle launch pulse.
     assign uart_tx_en = tx_byte_valid & tx_byte_ready;
     assign tx_byte_ready = ~uart_tx_busy;
-    assign rs485_de = uart_tx_busy | uart_tx_en;
-    assign rs485_re_n = uart_tx_busy | uart_tx_en;
 
     assign rsp_error_detail_valid = (rsp_chip == 8'h02) ? chip1_error_detail_valid :
                                                          chip0_error_detail_valid;
@@ -195,101 +192,87 @@ module ddr3_htol_top #(
     assign chip1_error_detail_ready = rsp_error_detail_ready & (rsp_chip == 8'h02);
 
     // ---------------------------------------------------------------------
-    // MIG controller for DDR3 chip 0
-    // Owns the first DDR3 device and exposes its native application interface
-    // to chip_test_core_0.
+    // DDR3 IP group 0: one IP controls five DDR3 devices in parallel.
     // ---------------------------------------------------------------------
-    mig_7series_0 u_mig_ddr3_0 (
-        .ddr3_addr                      (ddr3_0_addr),
-        .ddr3_ba                        (ddr3_0_ba),
-        .ddr3_cas_n                     (ddr3_0_cas_n),
-        .ddr3_ck_n                      (ddr3_0_ck_n),
-        .ddr3_ck_p                      (ddr3_0_ck_p),
-        .ddr3_cke                       (ddr3_0_cke),
-        .ddr3_ras_n                     (ddr3_0_ras_n),
-        .ddr3_reset_n                   (ddr3_0_reset_n),
-        .ddr3_we_n                      (ddr3_0_we_n),
-        .ddr3_dq                        (ddr3_0_dq),
-        .ddr3_dqs_n                     (ddr3_0_dqs_n),
-        .ddr3_dqs_p                     (ddr3_0_dqs_p),
-        .ddr3_cs_n                      (ddr3_0_cs_n),
-        .ddr3_dm                        (ddr3_0_dm),
-        .ddr3_odt                       (ddr3_0_odt),
-        .app_addr                       (mig0_app_addr),
-        .app_cmd                        (mig0_app_cmd),
-        .app_en                         (mig0_app_en),
-        .app_wdf_data                   (mig0_app_wdf_data),
-        .app_wdf_end                    (mig0_app_wdf_end),
-        .app_wdf_wren                   (mig0_app_wdf_wren),
-        .app_rd_data                    (mig0_app_rd_data),
-        .app_rd_data_end                (mig0_app_rd_data_end),
-        .app_rd_data_valid              (mig0_app_rd_data_valid),
-        .app_rdy                        (mig0_app_rdy),
-        .app_wdf_rdy                    (mig0_app_wdf_rdy),
-        .app_sr_req                     (1'b0),
-        .app_ref_req                    (1'b0),
-        .app_zq_req                     (1'b0),
-        .app_sr_active                  (),
-        .app_ref_ack                    (),
-        .app_zq_ack                     (),
-        .app_wdf_mask                   (mig0_app_wdf_mask),
-        .ui_clk                         (mig0_ui_clk),
-        .ui_clk_sync_rst                (mig0_ui_clk_sync_rst),
-        .init_calib_complete            (mig0_init_calib_complete),
-        .sys_clk_p                      (sys_clk_p),
-        .sys_clk_n                      (sys_clk_n),
-        .clk_ref_p                      (clk_ref_p),
-        .clk_ref_n                      (clk_ref_n),
-        .sys_rst                        (~sys_rst_n)
+    ddr3_0 u_ddr3_0 (
+        .sys_rst                        (sys_rst),
+        .c0_sys_clk_p                   (c0_sys_clk_p),
+        .c0_sys_clk_n                   (c0_sys_clk_n),
+        .c0_ddr3_addr                   (ddr3_0_addr),
+        .c0_ddr3_ba                     (ddr3_0_ba),
+        .c0_ddr3_ras_n                  (ddr3_0_ras_n),
+        .c0_ddr3_cas_n                  (ddr3_0_cas_n),
+        .c0_ddr3_we_n                   (ddr3_0_we_n),
+        .c0_ddr3_cke                    (ddr3_0_cke),
+        .c0_ddr3_odt                    (ddr3_0_odt),
+        .c0_ddr3_cs_n                   (ddr3_0_cs_n),
+        .c0_ddr3_ck_p                   (ddr3_0_ck_p),
+        .c0_ddr3_ck_n                   (ddr3_0_ck_n),
+        .c0_ddr3_reset_n                (ddr3_0_reset_n),
+        .c0_ddr3_dm                     (ddr3_0_dm),
+        .c0_ddr3_dq                     (ddr3_0_dq),
+        .c0_ddr3_dqs_p                  (ddr3_0_dqs_p),
+        .c0_ddr3_dqs_n                  (ddr3_0_dqs_n),
+        .c0_init_calib_complete         (mig0_init_calib_complete),
+        .c0_ddr3_ui_clk                 (mig0_ui_clk),
+        .c0_ddr3_ui_clk_sync_rst        (mig0_ui_clk_sync_rst),
+        .dbg_clk                        (mig0_dbg_clk),
+        .c0_ddr3_app_addr               (mig0_app_addr),
+        .c0_ddr3_app_cmd                (mig0_app_cmd),
+        .c0_ddr3_app_en                 (mig0_app_en),
+        .c0_ddr3_app_hi_pri             (1'b0),
+        .c0_ddr3_app_wdf_data           (mig0_app_wdf_data),
+        .c0_ddr3_app_wdf_end            (mig0_app_wdf_end),
+        .c0_ddr3_app_wdf_mask           (mig0_app_wdf_mask),
+        .c0_ddr3_app_wdf_wren           (mig0_app_wdf_wren),
+        .c0_ddr3_app_rd_data            (mig0_app_rd_data),
+        .c0_ddr3_app_rd_data_end        (mig0_app_rd_data_end),
+        .c0_ddr3_app_rd_data_valid      (mig0_app_rd_data_valid),
+        .c0_ddr3_app_rdy                (mig0_app_rdy),
+        .c0_ddr3_app_wdf_rdy            (mig0_app_wdf_rdy),
+        .dbg_bus                        (mig0_dbg_bus)
     );
 
     // ---------------------------------------------------------------------
-    // MIG controller for DDR3 chip 1
-    // Owns the second DDR3 device and exposes its native application interface
-    // to chip_test_core_1.
+    // DDR3 IP group 1: same generated port names, connected to c1 board pins.
     // ---------------------------------------------------------------------
-    mig_7series_1 u_mig_ddr3_1 (
-        .ddr3_addr                      (ddr3_1_addr),
-        .ddr3_ba                        (ddr3_1_ba),
-        .ddr3_cas_n                     (ddr3_1_cas_n),
-        .ddr3_ck_n                      (ddr3_1_ck_n),
-        .ddr3_ck_p                      (ddr3_1_ck_p),
-        .ddr3_cke                       (ddr3_1_cke),
-        .ddr3_ras_n                     (ddr3_1_ras_n),
-        .ddr3_reset_n                   (ddr3_1_reset_n),
-        .ddr3_we_n                      (ddr3_1_we_n),
-        .ddr3_dq                        (ddr3_1_dq),
-        .ddr3_dqs_n                     (ddr3_1_dqs_n),
-        .ddr3_dqs_p                     (ddr3_1_dqs_p),
-        .ddr3_cs_n                      (ddr3_1_cs_n),
-        .ddr3_dm                        (ddr3_1_dm),
-        .ddr3_odt                       (ddr3_1_odt),
-        .app_addr                       (mig1_app_addr),
-        .app_cmd                        (mig1_app_cmd),
-        .app_en                         (mig1_app_en),
-        .app_wdf_data                   (mig1_app_wdf_data),
-        .app_wdf_end                    (mig1_app_wdf_end),
-        .app_wdf_wren                   (mig1_app_wdf_wren),
-        .app_rd_data                    (mig1_app_rd_data),
-        .app_rd_data_end                (mig1_app_rd_data_end),
-        .app_rd_data_valid              (mig1_app_rd_data_valid),
-        .app_rdy                        (mig1_app_rdy),
-        .app_wdf_rdy                    (mig1_app_wdf_rdy),
-        .app_sr_req                     (1'b0),
-        .app_ref_req                    (1'b0),
-        .app_zq_req                     (1'b0),
-        .app_sr_active                  (),
-        .app_ref_ack                    (),
-        .app_zq_ack                     (),
-        .app_wdf_mask                   (mig1_app_wdf_mask),
-        .ui_clk                         (mig1_ui_clk),
-        .ui_clk_sync_rst                (mig1_ui_clk_sync_rst),
-        .init_calib_complete            (mig1_init_calib_complete),
-        .sys_clk_p                      (sys_clk_p),
-        .sys_clk_n                      (sys_clk_n),
-        .clk_ref_p                      (clk_ref_p),
-        .clk_ref_n                      (clk_ref_n),
-        .sys_rst                        (~sys_rst_n)
+    ddr3_1 u_ddr3_1 (
+        .sys_rst                        (sys_rst),
+        .c0_sys_clk_p                   (c1_sys_clk_p),
+        .c0_sys_clk_n                   (c1_sys_clk_n),
+        .c0_ddr3_addr                   (ddr3_1_addr),
+        .c0_ddr3_ba                     (ddr3_1_ba),
+        .c0_ddr3_ras_n                  (ddr3_1_ras_n),
+        .c0_ddr3_cas_n                  (ddr3_1_cas_n),
+        .c0_ddr3_we_n                   (ddr3_1_we_n),
+        .c0_ddr3_cke                    (ddr3_1_cke),
+        .c0_ddr3_odt                    (ddr3_1_odt),
+        .c0_ddr3_cs_n                   (ddr3_1_cs_n),
+        .c0_ddr3_ck_p                   (ddr3_1_ck_p),
+        .c0_ddr3_ck_n                   (ddr3_1_ck_n),
+        .c0_ddr3_reset_n                (ddr3_1_reset_n),
+        .c0_ddr3_dm                     (ddr3_1_dm),
+        .c0_ddr3_dq                     (ddr3_1_dq),
+        .c0_ddr3_dqs_p                  (ddr3_1_dqs_p),
+        .c0_ddr3_dqs_n                  (ddr3_1_dqs_n),
+        .c0_init_calib_complete         (mig1_init_calib_complete),
+        .c0_ddr3_ui_clk                 (mig1_ui_clk),
+        .c0_ddr3_ui_clk_sync_rst        (mig1_ui_clk_sync_rst),
+        .dbg_clk                        (mig1_dbg_clk),
+        .c0_ddr3_app_addr               (mig1_app_addr),
+        .c0_ddr3_app_cmd                (mig1_app_cmd),
+        .c0_ddr3_app_en                 (mig1_app_en),
+        .c0_ddr3_app_hi_pri             (1'b0),
+        .c0_ddr3_app_wdf_data           (mig1_app_wdf_data),
+        .c0_ddr3_app_wdf_end            (mig1_app_wdf_end),
+        .c0_ddr3_app_wdf_mask           (mig1_app_wdf_mask),
+        .c0_ddr3_app_wdf_wren           (mig1_app_wdf_wren),
+        .c0_ddr3_app_rd_data            (mig1_app_rd_data),
+        .c0_ddr3_app_rd_data_end        (mig1_app_rd_data_end),
+        .c0_ddr3_app_rd_data_valid      (mig1_app_rd_data_valid),
+        .c0_ddr3_app_rdy                (mig1_app_rdy),
+        .c0_ddr3_app_wdf_rdy            (mig1_app_wdf_rdy),
+        .dbg_bus                        (mig1_dbg_bus)
     );
 
     // ---------------------------------------------------------------------
@@ -303,12 +286,12 @@ module ddr3_htol_top #(
     ) u_uart_top (
         .clk                            (ctrl_clk),
         .rst_n                          (~ctrl_rst),
-        .uart_rxd                       (rs485_rx),
+        .uart_rxd                       (uart_rx),
         .uart_rx_done                   (rx_byte_valid),
         .uart_rx_data                   (rx_byte),
         .uart_tx_en                     (uart_tx_en),
         .uart_tx_data                   (tx_byte),
-        .uart_txd                       (rs485_tx),
+        .uart_txd                       (uart_tx),
         .uart_tx_busy                   (uart_tx_busy)
     );
 
@@ -354,7 +337,7 @@ module ddr3_htol_top #(
         .cmd_pattern                    (cmd_pattern),
         .cmd_times                      (cmd_times),
         .cmd_cksm                       (cmd_cksm),
-        .mig_ready                      (led_init_done),
+        .mig_ready                      (mig_ready),
         .chip0_start                    (chip0_start),
         .chip0_clear                    (chip0_clear),
         .chip0_cmd                      (chip0_cmd),
